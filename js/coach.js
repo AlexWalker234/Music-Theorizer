@@ -77,14 +77,24 @@
       this.model = 'qwen2.5:7b-instruct';
       this.timeoutMs = 60000;
       this.label = '';   // address to show people, when url is the desktop app's relay
+      this.cloud = null; // { key, model } when Settings › Cloud AI answers instead (OpenAI)
     }
 
-    get where() { return this.label || this.url; }
+    get where() { return this.cloud ? 'OpenAI' : this.label || this.url; }
+    // The name shown on answers and the status pill.
+    get name() { return this.cloud ? 'OpenAI ' + this.cloud.model : 'Qwen'; }
+    get offline() { return !this.cloud && this.api === 'offline'; }
 
     /* The desktop app relays to Ollama and answers 502 + X-MT-Unreachable when Ollama is down. */
     static relayDown(res) { return res.status === 502 && res.headers.get('X-MT-Unreachable') === '1'; }
 
     async ping(signal) {
+      if (this.cloud) {
+        let names;
+        try { names = await root.CloudAI.listModels(this.cloud.key, signal); } catch (e) { throw new CoachError(e.code || 'http', e.message); }
+        if (names.length && !names.includes(this.cloud.model)) throw new CoachError('no_model', `Your OpenAI key can't use "${this.cloud.model}". Pick another model in Settings › Cloud AI.`);
+        return names;
+      }
       if (this.api === 'offline') throw new CoachError('offline', 'Offline helper selected.');
       const path = this.api === 'ollama' ? '/api/tags' : '/v1/models';
       let res;
@@ -106,7 +116,7 @@
     /* Loads the model into GPU memory ahead of the first question. The spike measured a 38 s
      * cold start versus ~2.1 s to first token once warm, so this runs as soon as the app connects. */
     async warm() {
-      if (this.api !== 'ollama') return;
+      if (this.cloud || this.api !== 'ollama') return;
       const res = await fetch(this.url.replace(/\/$/, '') + '/api/generate', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: this.model, prompt: '', keep_alive: '30m' }),
@@ -116,21 +126,30 @@
 
     /* Streams a reply. messages: [{role, content}]. Calls onToken(textSoFar). Resolves to full text. */
     async ask(messages, context, onToken, outerSignal) {
-      if (this.api === 'offline') throw new CoachError('offline', 'Offline helper selected.');
+      if (this.offline) throw new CoachError('offline', 'Offline helper selected.');
       const ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort('timeout'), this.timeoutMs);
       const onAbort = () => ctl.abort('cancelled');
       if (outerSignal) outerSignal.addEventListener('abort', onAbort);
       const full = [{ role: 'system', content: SYSTEM_PROMPT + '\n\nApp context:\n' + context }].concat(messages);
       const base = this.url.replace(/\/$/, '');
-      const isOllama = this.api === 'ollama';
+      const isOllama = !this.cloud && this.api === 'ollama';
       // Ollama's default context window (2048–4096 tokens) is easy to fill with a few long answers,
       // so ask for 8192 (Qwen 2.5 supports far more) and cap the answer length.
       const body = isOllama
         ? { model: this.model, messages: full, stream: true, options: { temperature: 0.4, num_ctx: 8192, num_predict: 800 } }
         : { model: this.model, messages: full, stream: true, temperature: 0.4, max_tokens: 800 };
       let res;
-      try {
+      if (this.cloud) {
+        // OpenAI (Settings › Cloud AI): same streaming format as the OpenAI-compatible servers below.
+        try {
+          res = await root.CloudAI.chat(this.cloud.key, this.cloud.model, full, { stream: true, maxTokens: 1200, signal: ctl.signal });
+        } catch (e) {
+          cleanup();
+          if (ctl.signal.aborted) throw new CoachError(ctl.signal.reason === 'timeout' ? 'timeout' : 'cancelled', ctl.signal.reason === 'timeout' ? 'OpenAI took longer than ' + this.timeoutMs / 1000 + ' seconds.' : 'Stopped.');
+          throw new CoachError(e.code || 'http', e.message);
+        }
+      } else try {
         res = await fetch(base + (isOllama ? '/api/chat' : '/v1/chat/completions'), {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctl.signal,
         });
