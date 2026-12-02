@@ -68,10 +68,11 @@ People whose computer can't run Qwen or the AI helper can paste their own OpenAI
 | Option | Model (default; dropdown to change) | What it does |
 |---|---|---|
 | Use OpenAI for AI Coach answers | `gpt-6-luna` (also GPT-5.6 Luna, GPT-6.1 Terra, GPT-6.2 Sol, and any other chat model "Test key" finds) | The coach streams answers from OpenAI instead of Ollama. Same system prompt, app context and play blocks. Sent with `reasoning_effort: "none"` so answers start at once; retried without it for older models. |
-| Use OpenAI in Jam Mode to recognise the instruments | `gpt-audio-1.5` (or `gpt-audio-mini`) | Up to 45 s of the song (three 15 s excerpts, 16 kHz mono WAV) goes to the audio model, which names the instruments from the app's own list, the lead instrument and the style. Shown as "Instruments (OpenAI)" in Jam Mode, as chips in the Instruments tab, given to the coach, and used by Riff Mode's "Match the sound" when the song wasn't separated. |
+| Use OpenAI in Jam Mode to recognise the instruments | `gpt-audio-1.5` (or `gpt-audio-mini`) | Up to 45 s of the song (three 15 s excerpts, 16 kHz mono WAV) goes to the audio model, which names the instruments from the app's own list, the lead instrument, the style, and its guess at the key and tempo. Shown as "Instruments (OpenAI)" in Jam Mode, as chips in the Instruments tab, given to the coach, and used by Riff Mode's "Match the sound" when the song wasn't separated. When the built-in key isn't certain and OpenAI's key is one of its runner-ups, that key becomes the best guess. In this mode the AI helper is never contacted. |
+| Quick split (Jam Mode › Instruments) | – | With OpenAI in Jam Mode on, "Separate instruments" runs `js/quicksplit.js` in a worker instead of the helper's Demucs: a harmonic/percussive median-filter split (drums), the harmonic part below ~200 Hz (bass), the centre of the stereo image between 150 Hz and 7 kHz (vocals, stereo songs only) and the rest ("Melody & chords", named with OpenAI's instruments, lead first). Same mixer, Mute in the song, Riff from and re-analysis as the helper's stems. Approximate and labelled so in the app. |
 | Quick analysis on this computer | – | While cloud listening is on, the built-in engine uses its fast signal-processing note finder instead of the Basic Pitch model, which is the slow part on weak machines. |
 
-What stays local, and why: no OpenAI model separates a song into instrument tracks or transcribes exact notes and chords, so the key, chords, beat, notes and riff still come from the built-in engine (or the AI helper), and the Instruments mixer still needs the AI helper. The settings panel says this under "What OpenAI does, and what stays on this computer".
+What stays local, and why: no OpenAI model separates a song into instrument tracks or transcribes exact notes and chords, so the chords, beat, notes and riff come from the built-in engine and the split is the browser's quick split, all without the AI helper. The settings panel says this under "What OpenAI does, and what stays on this computer".
 
 Privacy: the key is stored only in this browser (`localStorage` `mt.openaiKey`), apart from the other settings, and is sent only to api.openai.com. "Forget key" removes it. The panel tells people that coach questions with the app context, and up to 45 s of each analyzed song, go to OpenAI. At December 2026 prices that is roughly 1–2 cents per song and well under a cent per coach question.
 
@@ -110,6 +111,7 @@ js/exercises.js     the Exercises tab: the course, scale exercises and answer ch
 js/coach.js         Qwen client (Ollama / OpenAI-compatible / OpenAI cloud, streaming) and offline helper
 js/aihelper.js      client for the optional AI helper: analysis merged into Jam Mode, instrument separation
 js/cloud.js         Settings › Cloud AI: OpenAI key, coach requests, instrument recognition from song excerpts
+js/quicksplit.js    approximate in-browser instrument split for OpenAI mode (also its own worker)
 js/vendor/          tfjs, the Basic Pitch model, SoundTouch time-stretch worklet (MPL-2.0, soundtouch-LICENSE.txt)
 ai-helper/          the AI helper (Python: BTC, madmom, Demucs) and its setup scripts
 js/app.js           UI and mode logic

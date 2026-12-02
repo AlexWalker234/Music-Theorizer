@@ -372,9 +372,9 @@
             <details class="cloud-what">
               <summary>What OpenAI does, and what stays on this computer</summary>
               <ul class="note">
-                <li><b>OpenAI:</b> coach answers; naming the instruments in a song, which one plays the lead, and the style. Riff Mode then plays the riff with the lead instrument's sound, and the coach knows the band.</li>
-                <li><b>This computer:</b> the key, chords, beat, notes and riff. OpenAI's models can't write down exact notes or chords, so the built-in engine stays more accurate for those.</li>
-                <li><b>Not possible with OpenAI:</b> splitting a song into separate instrument tracks (the Instruments mixer). That still needs the AI helper.</li>
+                <li><b>OpenAI:</b> coach answers; naming the instruments in a song, which one plays the lead, the style, and a second opinion on the key and tempo (used when the app isn't sure of the key). Riff Mode then plays the riff with the lead instrument's sound, and the coach knows the band.</li>
+                <li><b>This computer, no AI helper needed:</b> the chords, beat, notes and riff, and Jam Mode › Instruments' quick split into drums, bass, vocals and the rest, guided by the instruments OpenAI heard. OpenAI has no model that writes down exact notes or chords or separates audio, so these are made here.</li>
+                <li><b>Good to know:</b> the quick split is approximate (some bleed between tracks; instruments in the same range stay together). The AI helper's Demucs split is much cleaner if you ever have a stronger computer. With OpenAI in Jam Mode on, the AI helper is never contacted.</li>
               </ul>
             </details>
             <p class="note privacy">🔒 Your key is saved only in this browser on this computer, never in the app's files. When these options are on, your coach questions with the app context, and up to 45 seconds of each song you analyze, are sent to OpenAI. Roughly 1–2 cents per song and well under a cent per question.</p>
@@ -551,6 +551,7 @@
 <script src="js/analysis.js"></script>
 <script src="js/aihelper.js"></script>
 <script src="js/cloud.js"></script>
+<script src="js/quicksplit.js"></script>
 <script src="js/audio.js"></script>
 <script src="js/library.js"></script>
 <script src="js/guitar.js"></script>

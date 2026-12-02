@@ -575,7 +575,7 @@
     const ui = showJamLoading(name);
     const t0 = performance.now();
     const timer = setInterval(() => { ui.elapsed.textContent = ((performance.now() - t0) / 1000).toFixed(1) + ' s'; }, 100);
-    const useHelper = settings.engine === 'helper' && window.AIHelper;
+    const useHelper = settings.engine === 'helper' && window.AIHelper && !cloudJamOn();   // OpenAI mode never needs the helper
     // The AI helper works alongside the built-in engine (which still finds the notes, riff and tuning).
     const helperJob = useHelper ? window.AIHelper.analyze(samples, sampleRate, { url: settings.helperUrl, separate: settings.helperSep, signal: ctl.signal })
       .catch((e) => ({ error: e })) : null;
@@ -613,7 +613,7 @@
         const c = await cloudJob;
         if (ctl.signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
         if (c.error) result.cloudError = c.error.message || String(c.error);
-        else result.cloud = c;
+        else { result.cloud = c; result = settleKeyWithCloud(result); }
         if (quick) result.engine = (result.engine || 'dsp') + ' (quick mode)';
       }
       result.seconds = (performance.now() - t0) / 1000;
@@ -699,6 +699,16 @@
     renderTimeline();
     updateJamNow();
   }
+  /* OpenAI's key is a second opinion. When the built-in engine isn't sure and OpenAI's key is one of
+   * its runner-ups, that one becomes the best guess (the built-in order stays under keyBefore). */
+  function settleKeyWithCloud(r) {
+    const ck = r.cloud && r.cloud.key, conf = r.keyConfidence || {};
+    if (!ck || r.manual || (conf.level === 'high' && !conf.relativeTie)) return r;
+    const i = r.keyCandidates.findIndex((k) => k.rootPc === ck.rootPc && k.scaleId === ck.scaleId);
+    if (i <= 0) return r;
+    const cands = [r.keyCandidates[i]].concat(r.keyCandidates.filter((_, j) => j !== i));
+    return Object.assign({}, r, { key: { rootPc: cands[0].rootPc, scaleId: cands[0].scaleId, label: cands[0].label }, keyCandidates: cands, keyBefore: r.key, keyFromCloud: true });
+  }
   // What OpenAI heard (Settings › Cloud AI), or why it couldn't listen.
   function renderCloudFacts() {
     const r = state.jam.result, c = r && r.cloud, fail = $('jam-cloud-fail');
@@ -707,7 +717,9 @@
       const list = c.instruments.filter((f) => f.confidence >= 0.4);
       $('jam-inst').textContent = list.length ? list.slice(0, 4).map((f) => f.name).join(', ') + (list.length > 4 ? ' +' + (list.length - 4) : '') : 'None recognised';
       const lead = c.lead && c.instruments.find((f) => f.id === c.lead);
-      $('jam-inst-note').textContent = [lead ? 'Lead: ' + lead.name.toLowerCase() : '', c.genre].filter(Boolean).join(' · ');
+      const heardKey = c.key ? T.scaleLabel(c.key.rootPc, c.key.scaleId).replace(' (Ionian)', '').replace('Natural Minor (Aeolian)', 'Minor') : '';
+      $('jam-inst-note').textContent = [lead ? 'Lead: ' + lead.name.toLowerCase() : '', c.genre,
+        heardKey || c.bpm ? 'OpenAI hears ' + [heardKey, c.bpm ? '~' + c.bpm + ' BPM' : ''].filter(Boolean).join(', ') + (r.keyFromCloud ? ' (used to settle the key)' : '') : ''].filter(Boolean).join(' · ');
       $('jam-inst-fact').title = c.description || '';
     }
     fail.hidden = !(r && r.cloudError);
@@ -1064,16 +1076,20 @@
   };
   function resetStems() { if (stems.ctl) stems.ctl.abort(); if (stems.improveCtl) stems.improveCtl.abort(); stems.improve = null; Object.assign(stems, { status: 'idle', progress: 0, stage: '', info: null, list: null, error: null, code: null, ctl: null, song: player.buffer }); }
   async function startStems() {
-    if (!player.buffer || !window.AIHelper) return;
+    const quick = cloudJamOn() && window.QuickSplit;   // OpenAI mode: split in the browser, no AI helper
+    if (!player.buffer || !(quick || window.AIHelper)) return;
     if (stems.ctl) stems.ctl.abort();
     const ctl = stems.ctl = new AbortController(), song = player.buffer;
-    Object.assign(stems, { status: 'running', progress: 0, stage: 'Sending the song to the AI helper', error: null, code: null, song });
+    Object.assign(stems, { status: 'running', quick: !!quick, progress: 0, stage: quick ? 'Preparing the song' : 'Sending the song to the AI helper', error: null, code: null, song });
     renderStems();
     const t0 = performance.now();
     const tick = setInterval(() => { stems.elapsed = (performance.now() - t0) / 1000; renderStemsProgress(); }, 250);
     try {
-      const res = await window.AIHelper.separate(song, { url: settings.helperUrl, signal: ctl.signal, auto: settings.stemsAuto !== false,
-        onProgress: (p, stage) => { if (stems.ctl === ctl) { stems.progress = p == null ? stems.progress : p; stems.stage = stage || stems.stage; renderStemsProgress(); } } });
+      const onProgress = (p, stage) => { if (stems.ctl === ctl) { stems.progress = p == null ? stems.progress : p; stems.stage = stage || stems.stage; renderStemsProgress(); } };
+      const cloud = state.jam.result && state.jam.result.cloud;
+      const res = quick ? await window.QuickSplit.run(song, { instruments: cloud ? cloud.instruments : [], lead: cloud && cloud.lead, signal: ctl.signal, onProgress })
+        : await window.AIHelper.separate(song, { url: settings.helperUrl, signal: ctl.signal, auto: settings.stemsAuto !== false,
+        onProgress });
       if (stems.ctl !== ctl || player.buffer !== song) return;
       const list = res.stems.filter((x) => x.buffer);
       if (!list.length) throw Object.assign(new Error('The helper found no instruments in this song.'), { code: 'empty' });
@@ -1112,10 +1128,12 @@
     stems.improve = { status: 'running', stage: IMPROVE_STAGES.prepare, p: 0, prev: stems.improve && stems.improve.prev && stems.improve.song === song ? stems.improve.prev : r0, song };
     renderStems();
     try {
-      let res = await A.analyzeSong(harmonic, sr, { parts: { beat, riff }, signal: ctl.signal,
+      // OpenAI mode with quick analysis: the fast engine here too (it uses the mix of pitched tracks, not each one).
+      const fast = cloudJamOn() && settings.cloudLight !== false;
+      let res = await A.analyzeSong(harmonic, sr, { parts: { beat, riff }, ...(fast ? { engine: 'dsp' } : {}), signal: ctl.signal,
         onStage: (st, p) => { const order = ['prepare', 'listen', 'key', 'tempo', 'chords', 'sections', 'riff', 'done'], i = order.indexOf(st);
           stems.improve.stage = IMPROVE_STAGES[st] || st; stems.improve.p = i < 0 ? stems.improve.p : (i + (p || 0)) / (order.length - 1); renderImproveProgress(); } });
-      if (settings.engine === 'helper' && window.AIHelper) {
+      if (settings.engine === 'helper' && window.AIHelper && !stems.info.quick && !cloudJamOn()) {
         stems.improve.stage = IMPROVE_STAGES.helper; renderImproveProgress();
         const mono = new Float32Array(song.length);
         for (let c = 0; c < song.numberOfChannels; c++) { const d = song.getChannelData(c); for (let i = 0; i < d.length; i++) mono[i] += d[i] / song.numberOfChannels; }
@@ -1124,6 +1142,7 @@
       }
       if (ctl !== stems.improveCtl || player.buffer !== song) return;
       res.duration = r0.duration;
+      if (r0.cloud) { res.cloud = r0.cloud; res = settleKeyWithCloud(res); }   // what OpenAI heard still holds
       res.engine = (res.engine || '') + ' · from the separated instruments';
       res.improved = true;
       res.seconds = r0.seconds;
@@ -1208,7 +1227,8 @@
         el('div', { class: 'row' }, el('strong', {}, 'Separating the instruments'), el('span', { class: 'mono', id: 'stems-elapsed' }, '0 s'),
           el('button', { class: 'btn small', onclick: () => stems.ctl && stems.ctl.abort() }, 'Cancel')),
         el('div', { class: 'progress' }, el('i')), el('p', { class: 'note', id: 'stems-stage', style: 'margin:6px 0 0' }, stems.stage),
-        el('p', { class: 'note', style: 'margin:4px 0 0' }, 'With an NVIDIA graphics card this takes a few seconds; on the processor alone, about a minute per minute of song. You can keep playing meanwhile.')));
+        el('p', { class: 'note', style: 'margin:4px 0 0' }, stems.quick ? 'Quick split runs on this computer and takes a few seconds per minute of song. You can keep playing meanwhile.'
+          : 'With an NVIDIA graphics card this takes a few seconds; on the processor alone, about a minute per minute of song. You can keep playing meanwhile.')));
       renderStemsProgress();
       return;
     }
@@ -1217,7 +1237,7 @@
         ? 'Start the AI helper (double-click start-windows.bat in the ai-helper folder, or sh start.sh), wait for "Ready", then try again.'
         : stems.code === 'no_demucs' ? 'Run setup-windows.bat (or sh setup.sh) in the ai-helper folder again and answer y when it asks about Demucs.'
         : stems.code === 'old_helper' ? 'Replace the ai-helper folder with the one from the new download, then run its setup again.' : '';
-      box.replaceChildren(el('div', { class: 'state error' }, el('strong', {}, 'Could not separate the instruments. '), stems.error + (how ? ' ' + how : ''),
+      box.replaceChildren(el('div', { class: 'state error' }, el('strong', {}, 'Could not separate the instruments. '), stems.error + (how && !stems.quick ? ' ' + how : ''),
         el('div', { class: 'row', style: 'margin-top:8px' }, el('button', { class: 'btn small primary', onclick: startStems }, 'Try again'))));
       return;
     }
@@ -1225,7 +1245,15 @@
       const cloud = r.cloud && r.cloud.instruments.length ? el('div', { class: 'found' }, el('strong', {}, 'OpenAI heard in this song'),
         el('div', { class: 'chips' }, ...r.cloud.instruments.map((f) => el('span', { class: 'chip', title: Math.round(100 * f.confidence) + '% sure' + (f.role ? ', ' + f.role : '') },
           (STEM_ICONS[f.id] || '♪') + ' ' + f.name, el('small', {}, ' ' + (f.id === r.cloud.lead ? 'lead' : Math.round(100 * f.confidence) + '%'))))),
-        el('p', { class: 'note', style: 'margin:6px 0 0' }, 'OpenAI can name the instruments but can\'t split them into separate tracks. Separating them needs the AI helper on a computer that can run it.')) : null;
+        el('p', { class: 'note', style: 'margin:6px 0 0' }, cloudJamOn() ? 'OpenAI names the instruments; this computer then splits the song into drums, bass, vocals and the rest (a quick, approximate split).'
+          : 'OpenAI can name the instruments but can\'t split them into separate tracks. Separating them needs the AI helper, or turn on OpenAI in Jam Mode (Settings › Cloud AI) for a quick split.')) : null;
+      if (cloudJamOn() && window.QuickSplit) {
+        box.replaceChildren(...[cloud, el('div', { class: 'state' },
+          el('strong', {}, 'Split this song into instruments (quick split). '),
+          'Drums, bass, vocals and everything else each get their own fader, made on this computer without the AI helper. It is approximate: expect some bleed between tracks, and instruments that share a range (for example guitar and piano) stay together. For clean tracks, use the AI helper on a stronger computer.',
+          el('div', { class: 'row', style: 'margin-top:8px' }, el('button', { class: 'btn small primary', onclick: startStems }, 'Separate instruments')))].filter(Boolean));
+        return;
+      }
       box.replaceChildren(...[cloud, el('div', { class: 'state' },
         el('strong', {}, 'Split this song into instruments. '),
         'Drums, bass, vocals, guitar, piano and everything else each get their own fader. With "Find the instruments" on, the helper also listens for which instruments play (strings, brass, sax, organ, synth, acoustic or electric guitar and more) and gives each one found its own fader. It runs in the AI helper on your computer.',
@@ -1234,7 +1262,7 @@
       return;
     }
     const sent = stems.list.filter((x) => x.buffer), missing = stems.list.filter((x) => !x.buffer);
-    box.replaceChildren(...[el('div', { class: 'state' }, el('strong', {}, `Separated in ${stems.seconds.toFixed(0)} s. `),
+    box.replaceChildren(...[el('div', { class: 'state' }, el('strong', {}, (stems.info && stems.info.quick ? 'Quick split' : 'Separated') + ` in ${stems.seconds.toFixed(0)} s. `),
       'Mute (M) or solo (S) an instrument, or turn it down. ' + (missing.length ? `Not in this song: ${missing.map((x) => x.label.split(':')[0].toLowerCase()).join(', ')}.` : '')),
       foundBox(), improveBox()].filter(Boolean));
     const strip = (x) => {
@@ -1249,7 +1277,7 @@
       const [name, detail] = x.label.split(': ');
       return el('div', { class: 'strip' + (x.present ? '' : ' absent') },
         el('span', { class: 'ico', 'aria-hidden': 'true' }, STEM_ICONS[x.id] || STEM_ICONS[x.id.replace(/-rest$/, '')] || '♪'),
-        el('span', { class: 'nm' }, el('b', {}, name), el('small', {}, x.present ? (detail || '') + (x.instruments.length > 1 && stems.info && stems.info.recognition && !stems.info.audiosep ? ' · install AudioSep to split these' : '') : 'Very quiet in this song')),
+        el('span', { class: 'nm' }, el('b', {}, name), el('small', {}, x.present ? (detail || '') + (x.instruments.length > 1 && stems.info && stems.info.recognition && !stems.info.audiosep && !stems.info.quick ? ' · install AudioSep to split these' : '') : 'Very quiet in this song')),
         mute, solo, vol, pct);
     };
     const useMix = el('input', { type: 'checkbox', checked: player.useStems });
@@ -1270,7 +1298,7 @@
     const info = stems.info || {}, list = info.instruments || [];
     if (!info.recognition) return null;
     if (!list.length) return el('div', { class: 'state' }, 'The helper did not recognise any particular instruments in this song.');
-    return el('div', { class: 'found' }, el('strong', {}, 'Found in this song'),
+    return el('div', { class: 'found' }, el('strong', {}, info.quick ? 'OpenAI heard in this song' : 'Found in this song'),
       el('div', { class: 'chips' }, ...list.map((f) => el('span', { class: 'chip' + (f.separated ? ' own' : ''), title: Math.round(100 * f.confidence) + '% sure' + (f.share != null ? ', plays in about ' + Math.round(100 * f.share) + '% of the song' : '') + (f.separated ? ', has its own fader' : '') },
         (STEM_ICONS[f.id] || '♪') + ' ' + f.name, el('small', {}, ' ' + Math.round(100 * f.confidence) + '%')))));
   }
@@ -1325,7 +1353,9 @@
       return id && S.PRESETS[id] ? { id, name: S.PRESETS[id].name, from: 'the ' + lead.name.toLowerCase() + ' (heard by OpenAI)' } : null;
     }
     const x = stems.list && stems.list.find((v) => v.id === src);
-    const id = S.INSTRUMENT_PRESET[src] || (x && x.instruments && x.instruments.map((i) => S.INSTRUMENT_PRESET[i]).find(Boolean)) || (x && x.family === 'bass' ? 'bass' : null);
+    // The instruments named in the track come first ("other" alone would always sound like a synth).
+    const named = x && x.instruments && x.instruments.map((i) => S.INSTRUMENT_PRESET[i]).find(Boolean);
+    const id = (src === 'other' || /-rest$/.test(src) ? named || S.INSTRUMENT_PRESET[src] : S.INSTRUMENT_PRESET[src] || named) || (x && x.family === 'bass' ? 'bass' : null);
     return id ? { id, name: S.PRESETS[id].name, from: STEM_NAME(src) } : null;
   }
   function syncInstrument() {
@@ -1910,7 +1940,7 @@
       lines.push('Song: ' + state.jam.sourceName + (r.tempo.bpm ? ', ' + Math.round(r.tempo.bpm) + ' BPM' : ''));
       if (r.chords.length) lines.push('Chord sequence: ' + r.chords.slice(0, 12).map((c) => c.name).join(' '));
       const ch = currentChord(); if (ch) lines.push('Chord playing now: ' + ch.name);
-      const soundOf = (x) => S.INSTRUMENT_PRESET[x.id] || (x.instruments || []).map((i) => S.INSTRUMENT_PRESET[i]).find(Boolean);
+      const soundOf = (x) => { const named = (x.instruments || []).map((i) => S.INSTRUMENT_PRESET[i]).find(Boolean); return x.id === 'other' ? named || S.INSTRUMENT_PRESET.other : S.INSTRUMENT_PRESET[x.id] || named; };
       if (stems.status === 'done') lines.push('Separated instrument tracks (with the keyboard sound to use as inst=): ' + stems.list.filter((x) => x.present).map((x) => x.label + (soundOf(x) ? ' (inst=' + soundOf(x) + ')' : '')).join('; ')
         + (player.stems && player.useStems ? '. Muted by the user: ' + (player.stems.filter((x) => x.mute).map((x) => (stems.list.find((v) => v.id === x.id) || x).label || x.id).join(', ') || 'none') : ''));
       if (stems.status === 'done' && stems.info && stems.info.instruments && stems.info.instruments.length)

@@ -125,7 +125,8 @@
     'You are listening to a song (up to three short excerpts joined by brief silences). Name the instruments you can clearly hear.',
     'Use only these instrument ids: ' + INSTRUMENTS.join(', ') + '.',
     'Answer with JSON only, no other text, in this shape:',
-    '{"instruments":[{"id":"electric-guitar","confidence":0.9,"role":"lead"}],"lead":"electric-guitar","genre":"rock","description":"One short sentence about the sound."}',
+    '{"instruments":[{"id":"electric-guitar","confidence":0.9,"role":"lead"}],"lead":"electric-guitar","genre":"rock","key":"A minor","bpm":120,"description":"One short sentence about the sound."}',
+    'key is your best guess of the key as a note name plus major or minor (or null if unclear); bpm is the tempo in beats per minute (or null).',
     'confidence is 0 to 1. role is one of lead, rhythm, bass, drums, vocals, pad. lead is the id of the instrument playing the main melody or riff',
     '(not the vocals unless nothing else carries a melody). List at most 8 instruments, most prominent first. Leave out anything you are unsure of.',
   ].join(' ');
@@ -134,6 +135,13 @@
     const s = String(text || ''), a = s.indexOf('{'), b = s.lastIndexOf('}');
     if (a < 0 || b <= a) return null;
     try { return JSON.parse(s.slice(a, b + 1)); } catch (e) { return null; }
+  }
+  // "F# minor" / "Bb major" / "A min" -> { rootPc, scaleId }
+  function parseKey(x) {
+    const m = /^\s*([A-Ga-g])\s*(#|♯|b|♭|sharp|flat)?\s*(major|minor|maj|min|m)?\b/i.exec(String(x || ''));
+    if (!m) return null;
+    const pc = ({ C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 })[m[1].toUpperCase()] + (/^(#|♯|sharp)$/i.test(m[2] || '') ? 1 : /^(b|♭|flat)$/i.test(m[2] || '') ? -1 : 0);
+    return { rootPc: (pc + 12) % 12, scaleId: /^(minor|min|m)$/i.test(m[3] || '') ? 'minor' : 'major' };
   }
   const normId = (x) => String(x || '').toLowerCase().trim().replace(/\s+/g, '-').replace(/^guitar$/, 'electric-guitar').replace(/^sax$/, 'saxophone').replace(/^(voice|vocal|singer|lead-vocals)$/, 'vocals');
   function clean(j) {
@@ -146,7 +154,7 @@
     }
     let lead = normId(j && j.lead);
     if (!seen.has(lead)) { const l = list.find((f) => f.role === 'lead'); lead = l ? l.id : null; }
-    return { instruments: list.slice(0, 8), lead, genre: j && j.genre ? String(j.genre).slice(0, 40) : '', description: j && j.description ? String(j.description).slice(0, 200) : '' };
+    return { instruments: list.slice(0, 8), lead, key: parseKey(j && j.key), bpm: j && +j.bpm >= 40 && +j.bpm <= 240 ? Math.round(+j.bpm) : null, genre: j && j.genre ? String(j.genre).slice(0, 40) : '', description: j && j.description ? String(j.description).slice(0, 200) : '' };
   }
 
   /* Names the instruments in a song. samples: mono Float32Array.
@@ -173,5 +181,5 @@
     return Object.assign(clean(j), { model, seconds: (performance.now() - t0) / 1000, listened: Math.round(ex.seconds) });
   }
 
-  root.CloudAI = { API, COACH_MODELS, AUDIO_MODELS, DEFAULT_COACH, DEFAULT_AUDIO, INSTRUMENTS, CloudError, getKey, setKey, maskKey, listModels, chat, recognise, excerpt, wavBase64, parseJson, clean };
+  root.CloudAI = { API, COACH_MODELS, AUDIO_MODELS, DEFAULT_COACH, DEFAULT_AUDIO, INSTRUMENTS, CloudError, getKey, setKey, maskKey, listModels, chat, recognise, parseKey, excerpt, wavBase64, parseJson, clean };
 })(typeof window !== 'undefined' ? window : globalThis);
