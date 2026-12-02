@@ -1,7 +1,7 @@
 /* Music Theorizer app: wires the keyboard, modes, song analysis and coach together. */
 (function () {
   'use strict';
-  const T = window.Theory, A = window.Analysis, S = window.Sound, C = window.CoachKit;
+  const T = window.Theory, A = window.Analysis, S = window.Sound, C = window.CoachKit, CS = window.CoachSuggest;
   const $ = (id) => document.getElementById(id);
   const el = (tag, attrs, ...kids) => {
     const n = document.createElement(tag);
@@ -1806,14 +1806,27 @@
     return null;
   }
 
+  // Suggestion chips follow the chat: follow-ups to the last question, one new topic for this mode,
+  // never something already asked (js/coach-suggest.js). Offline, only questions the offline helper can answer.
+  let quickSig = '', quickLen = -1;
   function renderQuick() {
-    const qs = {
-      free: ['What scale am I playing?', 'Major vs. minor?', 'What is a pentatonic scale?'],
-      scale: ['Explain this scale', 'What chords fit this key?', 'Give me an exercise'],
-      jam: ['What should I play over this chord?', 'Why this key?', 'What chords are in this song?'],
-    }[state.mode] || ['What is a scale?', 'Major vs. minor?', 'What is a pentatonic scale?'];
-    $('coach-quick').replaceChildren(...qs.map((q) => el('button', { class: 'btn small', onclick: () => sendToCoach(q) }, q)));
+    const box = $('coach-quick');
+    // Keep the chips still while an answer streams, and while the pointer is on them unless the chat itself changed.
+    if (chat.ctl || (box.matches(':hover') && chat.msgs.length === quickLen)) return;
+    quickLen = chat.msgs.length;
+    const offline = chat.offlineMode || coach.api === 'offline';
+    const st = coachState();
+    const qs = CS.suggest({
+      msgs: chat.msgs, mode: state.mode, key: st.key, chord: st.chord, song: !!(state.jam && state.jam.result), offline,
+      canAnswer: (q) => !/^The offline helper can answer/.test(C.offlineAnswer(q, st)),
+    });
+    const sig = qs.join('|');
+    if (sig === quickSig) return;
+    quickSig = sig;
+    box.replaceChildren(...qs.map((q) => el('button', { class: 'btn small', onclick: () => sendToCoach(q) }, q === 'continue' ? 'Continue' : q)));
   }
+  // The key or chord can change while the coach is open (Jam playback, Scale Mode picks), so look again now and then.
+  setInterval(() => { if (!$('coach').hidden) renderQuick(); }, 1500);
 
   function addMsg(m) { chat.msgs.push(m); renderMsgs(); return m; }
   // Context resets: a divider in the chat. Messages above it stay on screen, but the coach no longer sees them.
@@ -1836,6 +1849,7 @@
     const box = $('coach-msgs');
     if (!chat.msgs.length) {
       box.replaceChildren(el('div', { class: 'state' }, el('strong', {}, 'Ask me anything about music theory. '), 'I can see what you are playing and which key you are in. Try a quick question below.'));
+      renderQuick();
       return;
     }
     box.replaceChildren(...chat.msgs.map((m, i) => {
@@ -1865,6 +1879,7 @@
       return el('div', { class: 'msg ai' + (m.kind === 'offline' ? ' offline' : '') }, pp.text, el('div', { class: 'meta' }, meta));
     }));
     box.scrollTop = box.scrollHeight;
+    renderQuick();
   }
   // The coach plays its examples on the keyboard: the first play block of an answer, with the keys lit.
   const coachPlay = { msg: null, timers: [], held: new Set() };
