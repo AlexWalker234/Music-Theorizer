@@ -21,6 +21,7 @@
 
   const DEFAULT_SETTINGS = { volume: 0.8, reverb: 0.2, trackVol: 0.7, octaves: null, labels: true, hints: true, numKeys: true, phraseLen: 4, theme: 'system', level: 'beginner', freeIdent: true, staff: true, staffMarks: true, staffJam: true,
     sampleRate: 'auto', latency: 'interactive', engine: 'builtin', helperUrl: '', helperSep: false,
+    cloudCoach: false, cloudJam: false, cloudCoachModel: 'gpt-6-luna', cloudAudioModel: 'gpt-audio-1.5', cloudLight: true,
     metroBpm: 100, metroBpb: 4, metroVol: 0.7, metroSound: true, metroFollow: true,
     palette: 'default', colScale: '#f2c96d', colChord: '#72cfc6', colNext: '#e2483d', colRoot: '#8a5a00', pattern: false, modeCol: 'colour', contrast: false, textSize: 100, motion: false,
     gtrDevice: '', gtrChannel: '0', gtrAmp: 'clean', gtrStereo: false, gtrDrive: 5, gtrBass: 0, gtrMid: 0, gtrTreble: 0,
@@ -578,9 +579,16 @@
     // The AI helper works alongside the built-in engine (which still finds the notes, riff and tuning).
     const helperJob = useHelper ? window.AIHelper.analyze(samples, sampleRate, { url: settings.helperUrl, separate: settings.helperSep, signal: ctl.signal })
       .catch((e) => ({ error: e })) : null;
+    // Cloud AI (Settings › Cloud AI): OpenAI listens for the instruments while the song is analyzed here.
+    const cloudOn = cloudJamOn();
+    const cloudJob = cloudOn ? window.CloudAI.recognise(samples, sampleRate, { key: cloudKey(), model: settings.cloudAudioModel, signal: ctl.signal })
+      .catch((e) => ({ error: e })) : null;
+    // On a slow computer the quick (signal-processing) note finder replaces the note-transcription model.
+    const quick = cloudOn && settings.cloudLight !== false && !(extra && extra.engine);
     try {
       let result = await A.analyzeSong(samples, sampleRate, {
         ...(extra || {}),
+        ...(quick ? { engine: 'dsp' } : {}),
         signal: ctl.signal,
         onStage(stage, p) {
           const i = STAGES.findIndex(([id]) => id === stage);
@@ -597,6 +605,16 @@
         if (ctl.signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
         if (h.error) result.helperError = h.error.message || String(h.error);
         else result = window.AIHelper.merge(result, h);
+      }
+      if (cloudJob) {
+        if (ctl !== state.jam.ctl) return;
+        ui.list.querySelectorAll('li').forEach((li) => { li.className = 'done'; });
+        ui.list.append(el('li', { class: 'active' }, 'OpenAI is listening for the instruments'));
+        const c = await cloudJob;
+        if (ctl.signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+        if (c.error) result.cloudError = c.error.message || String(c.error);
+        else result.cloud = c;
+        if (quick) result.engine = (result.engine || 'dsp') + ' (quick mode)';
       }
       result.seconds = (performance.now() - t0) / 1000;
       if (ctl !== state.jam.ctl) return;
@@ -677,8 +695,23 @@
       : `${tu.cents > 0 ? '+' : ''}${Math.round(tu.cents)} cents vs 440 Hz` + (tu.confidence < 0.5 ? ' (unsure)' : '');
     $('gtr-ref-song').disabled = !(tu && tu.a4);
     $('gtr-ref-song').textContent = tu && tu.a4 ? `Match the song (${tu.a4.toFixed(1)} Hz)` : 'Match the song';
+    renderCloudFacts();
     renderTimeline();
     updateJamNow();
+  }
+  // What OpenAI heard (Settings › Cloud AI), or why it couldn't listen.
+  function renderCloudFacts() {
+    const r = state.jam.result, c = r && r.cloud, fail = $('jam-cloud-fail');
+    $('jam-inst-fact').hidden = !c;
+    if (c) {
+      const list = c.instruments.filter((f) => f.confidence >= 0.4);
+      $('jam-inst').textContent = list.length ? list.slice(0, 4).map((f) => f.name).join(', ') + (list.length > 4 ? ' +' + (list.length - 4) : '') : 'None recognised';
+      const lead = c.lead && c.instruments.find((f) => f.id === c.lead);
+      $('jam-inst-note').textContent = [lead ? 'Lead: ' + lead.name.toLowerCase() : '', c.genre].filter(Boolean).join(' · ');
+      $('jam-inst-fact').title = c.description || '';
+    }
+    fail.hidden = !(r && r.cloudError);
+    if (r && r.cloudError) fail.textContent = 'OpenAI couldn\'t listen to this song, so the instruments aren\'t named. ' + r.cloudError;
   }
 
   function showJamResult(opts) {
@@ -1189,11 +1222,15 @@
       return;
     }
     if (stems.status !== 'done') {
-      box.replaceChildren(el('div', { class: 'state' },
+      const cloud = r.cloud && r.cloud.instruments.length ? el('div', { class: 'found' }, el('strong', {}, 'OpenAI heard in this song'),
+        el('div', { class: 'chips' }, ...r.cloud.instruments.map((f) => el('span', { class: 'chip', title: Math.round(100 * f.confidence) + '% sure' + (f.role ? ', ' + f.role : '') },
+          (STEM_ICONS[f.id] || '♪') + ' ' + f.name, el('small', {}, ' ' + (f.id === r.cloud.lead ? 'lead' : Math.round(100 * f.confidence) + '%'))))),
+        el('p', { class: 'note', style: 'margin:6px 0 0' }, 'OpenAI can name the instruments but can\'t split them into separate tracks. Separating them needs the AI helper on a computer that can run it.')) : null;
+      box.replaceChildren(...[cloud, el('div', { class: 'state' },
         el('strong', {}, 'Split this song into instruments. '),
         'Drums, bass, vocals, guitar, piano and everything else each get their own fader. With "Find the instruments" on, the helper also listens for which instruments play (strings, brass, sax, organ, synth, acoustic or electric guitar and more) and gives each one found its own fader. It runs in the AI helper on your computer.',
         el('label', { class: 'row', style: 'gap:6px;margin-top:8px' }, autoBox(), 'Find the instruments in this song and split each one out'),
-        el('div', { class: 'row', style: 'margin-top:8px' }, el('button', { class: 'btn small primary', onclick: startStems }, 'Separate instruments'))));
+        el('div', { class: 'row', style: 'margin-top:8px' }, el('button', { class: 'btn small primary', onclick: startStems }, 'Separate instruments')))].filter(Boolean));
       return;
     }
     const sent = stems.list.filter((x) => x.buffer), missing = stems.list.filter((x) => !x.buffer);
@@ -1280,7 +1317,13 @@
    * riff was taken from a separated instrument: strings sound like strings, the sax like a sax. */
   function matchedPreset() {
     const r = riffOf(), src = r && r.source;
-    if (!src || src === 'mix') return null;
+    if (!r) return null;
+    if (!src || src === 'mix') {
+      // No separated instruments: use the lead instrument OpenAI heard (Settings › Cloud AI), if any.
+      const c = state.jam.result && state.jam.result.cloud, lead = c && c.lead && c.instruments.find((f) => f.id === c.lead);
+      const id = lead && S.INSTRUMENT_PRESET[lead.id];
+      return id && S.PRESETS[id] ? { id, name: S.PRESETS[id].name, from: 'the ' + lead.name.toLowerCase() + ' (heard by OpenAI)' } : null;
+    }
     const x = stems.list && stems.list.find((v) => v.id === src);
     const id = S.INSTRUMENT_PRESET[src] || (x && x.instruments && x.instruments.map((i) => S.INSTRUMENT_PRESET[i]).find(Boolean)) || (x && x.family === 'bass' ? 'bass' : null);
     return id ? { id, name: S.PRESETS[id].name, from: STEM_NAME(src) } : null;
@@ -1708,15 +1751,98 @@
       coach.url = typed;
     }
     useDesktopRelay();
-    chat.offlineMode = coach.api === 'offline';
+    chat.offlineMode = coach.offline;
     const saved = store.get('coach', {});
     store.set('coach', { api: coach.api, url: DESKTOP && coach.api === 'ollama' ? (saved.url || new C.Coach().url) : coach.url, model: coach.model });
   }
   if (DESKTOP) setInterval(() => { fetch('/launcher/alive').catch(() => {}); }, 10000);
   ['coach-api', 'coach-url', 'coach-model'].forEach((id) => { $(id).onchange = async () => { await saveCoach(); checkCoach(); }; });
-  function openCoachSettings() { switchMode('guide'); setTimeout(() => { $('coach-settings').scrollIntoView({ block: 'center' }); $('coach-api').focus(); }, 80); }
+  function openCoachSettings() {
+    switchMode('guide');
+    const cloud = !!coach.cloud;
+    setTimeout(() => { $(cloud ? 'cloud-settings' : 'coach-settings').scrollIntoView({ block: 'center' }); $(cloud ? 'set-cloud-coach-model' : 'coach-api').focus(); }, 80);
+  }
   $('coach-settings-btn').onclick = openCoachSettings;
   $('coach-test').onclick = () => checkCoach(true);
+
+  // ---------------------------------------------------------------------
+  // Settings › Cloud AI (OpenAI): the coach and Jam Mode's instrument recognition, for slow computers.
+  // The key lives in localStorage on its own (CloudAI.getKey), not in settings, so it never shows up
+  // in settings resets or anything the app saves elsewhere.
+  const CLOUD = window.CloudAI;
+  const cloudKey = () => (CLOUD ? CLOUD.getKey() : '');
+  const cloudJamOn = () => !!(CLOUD && settings.cloudJam && cloudKey());
+  function applyCloudCoach() {
+    const was = coach.cloud && coach.cloud.model;
+    coach.cloud = CLOUD && settings.cloudCoach && cloudKey() ? { key: cloudKey(), model: settings.cloudCoachModel || CLOUD.DEFAULT_COACH } : null;
+    chat.offlineMode = coach.offline;
+    return (coach.cloud && coach.cloud.model) !== was;
+  }
+  function fillModels(sel, list, cur, extra) {
+    const ids = list.map((m) => m.id);
+    const more = (extra || []).filter((id) => !ids.includes(id));
+    if (cur && !ids.includes(cur) && !more.includes(cur)) more.unshift(cur);
+    sel.replaceChildren(...list.map((m) => el('option', { value: m.id }, m.label)),
+      ...(more.length ? [el('optgroup', { label: 'Other models your key can use' }, ...more.map((id) => el('option', { value: id }, id)))] : []));
+    sel.value = cur;
+  }
+  const cloudExtra = { coach: [], audio: [] };
+  function applyCloud() {
+    if (!CLOUD) { $('cloud-settings').hidden = true; return; }
+    const key = cloudKey();
+    if (document.activeElement !== $('set-openai-key')) $('set-openai-key').value = key;
+    $('set-cloud-coach').checked = !!settings.cloudCoach; $('set-cloud-jam').checked = !!settings.cloudJam; $('set-cloud-light').checked = settings.cloudLight !== false;
+    fillModels($('set-cloud-coach-model'), CLOUD.COACH_MODELS, settings.cloudCoachModel || CLOUD.DEFAULT_COACH, cloudExtra.coach);
+    fillModels($('set-cloud-audio-model'), CLOUD.AUDIO_MODELS, settings.cloudAudioModel || CLOUD.DEFAULT_AUDIO, cloudExtra.audio);
+    $('set-cloud-coach-model').closest('label').hidden = !settings.cloudCoach;
+    $('set-cloud-audio-model').closest('label').hidden = !settings.cloudJam;
+    $('set-cloud-light').closest('label').hidden = !settings.cloudJam;
+    ['set-cloud-coach', 'set-cloud-jam'].forEach((id) => { $(id).disabled = !key; });
+    $('set-openai-forget').disabled = $('set-openai-test').disabled = !key;
+    if (!key && !$('set-openai-status').dataset.keep) $('set-openai-status').textContent = 'Paste a key to turn these on.';
+    if (applyCloudCoach()) checkCoach();
+  }
+  async function testCloudKey() {
+    const st = $('set-openai-status'), key = cloudKey();
+    if (!key) return;
+    st.textContent = 'Checking the key…';
+    try {
+      const ids = await CLOUD.listModels(key);
+      const textish = ids.filter((id) => /^(gpt-[4-9]|o\d)/.test(id) && !/audio|realtime|transcribe|tts|image|search|embedding|codex/.test(id));
+      cloudExtra.coach = textish.filter((id) => !/\d{4}-\d{2}-\d{2}$/.test(id)).slice(-12);
+      cloudExtra.audio = ids.filter((id) => /audio/.test(id) && !/realtime|tts|transcribe/.test(id));
+      const miss = [settings.cloudCoach && settings.cloudCoachModel, settings.cloudJam && settings.cloudAudioModel].filter((m) => m && ids.length && !ids.includes(m));
+      st.textContent = 'Key works (' + CLOUD.maskKey(key) + ').' + (miss.length ? ' But it can\'t use ' + miss.join(' or ') + ': pick another model below.' : '');
+      applyCloud();
+    } catch (e) { st.textContent = e.message; }
+  }
+  $('set-openai-key').onchange = () => {
+    const k = $('set-openai-key').value.trim();
+    if (k && !/^sk-[\w-]{20,}$/.test(k)) { $('set-openai-status').textContent = 'That doesn\'t look like an OpenAI API key (they start with sk-).'; return; }
+    CLOUD.setKey(k);
+    // A first key turns both features on: that's why it was pasted.
+    if (k && !settings.cloudCoach && !settings.cloudJam) { settings.cloudCoach = settings.cloudJam = true; saveSettings(); }
+    applyCloud();
+    if (k) testCloudKey();
+  };
+  $('set-openai-show').onclick = () => {
+    const show = $('set-openai-key').type === 'password';
+    $('set-openai-key').type = show ? 'text' : 'password';
+    $('set-openai-show').textContent = show ? 'Hide' : 'Show'; $('set-openai-show').setAttribute('aria-pressed', String(show));
+  };
+  $('set-openai-test').onclick = testCloudKey;
+  $('set-openai-forget').onclick = () => {
+    CLOUD.setKey(''); $('set-openai-key').value = '';
+    $('set-openai-status').textContent = 'Key removed from this computer.';
+    $('set-openai-status').dataset.keep = '1'; applyCloud(); delete $('set-openai-status').dataset.keep;
+  };
+  $('set-cloud-coach').onchange = () => { setting('cloudCoach', $('set-cloud-coach').checked); applyCloud(); };
+  $('set-cloud-jam').onchange = () => { setting('cloudJam', $('set-cloud-jam').checked); applyCloud(); };
+  $('set-cloud-light').onchange = () => setting('cloudLight', $('set-cloud-light').checked);
+  $('set-cloud-coach-model').onchange = () => { setting('cloudCoachModel', $('set-cloud-coach-model').value); applyCloud(); };
+  $('set-cloud-audio-model').onchange = () => setting('cloudAudioModel', $('set-cloud-audio-model').value);
+  { const reset = $('set-reset').onclick; $('set-reset').onclick = () => { reset(); applyCloud(); }; }
+  applyCloud();
   // The coach is a drawer over the page: hidden at start, opened and closed with the header button.
   // The coach window can be dragged by its title bar; its spot is remembered on this device.
   let coachPos = null;
@@ -1761,16 +1887,16 @@
 
   function setCoachStatus(text, cls) { const p = $('coach-status'); p.textContent = text; p.className = 'pill ' + (cls || ''); }
   async function checkCoach(verbose) {
-    if (coach.api === 'offline') { setCoachStatus('Offline helper', 'warn'); return; }
+    if (coach.offline) { setCoachStatus('Offline helper', 'warn'); return; }
     setCoachStatus('Checking…');
     const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 4000);
     try {
       await coach.ping(ctl.signal);
-      chat.offlineMode = false; setCoachStatus('Loading Qwen…', 'warn');
-      coach.warm().then(() => setCoachStatus('Qwen ready', 'ok')).catch(() => setCoachStatus('Qwen connected', 'ok'));
+      chat.offlineMode = false; setCoachStatus(coach.cloud ? 'Connecting…' : 'Loading Qwen…', 'warn');
+      coach.warm().then(() => setCoachStatus(coach.cloud ? 'OpenAI ready' : 'Qwen ready', 'ok')).catch(() => setCoachStatus('Qwen connected', 'ok'));
       if (verbose) addMsg({ role: 'assistant', kind: 'offline', content: 'Connected to ' + coach.model + ' at ' + coach.where + '.' });
     } catch (e) {
-      chat.offlineMode = true; setCoachStatus(e.code === 'no_model' ? 'Model missing' : 'Offline helper', 'warn');
+      chat.offlineMode = true; setCoachStatus(e.code === 'no_model' ? 'Model missing' : e.code === 'bad_key' ? 'Key not accepted' : e.code === 'quota' ? 'No OpenAI credit' : 'Offline helper', 'warn');
       if (verbose) addMsg({ role: 'assistant', kind: 'error', content: e.message, code: e.code });
     } finally { clearTimeout(t); }
   }
@@ -1789,6 +1915,8 @@
         + (player.stems && player.useStems ? '. Muted by the user: ' + (player.stems.filter((x) => x.mute).map((x) => (stems.list.find((v) => v.id === x.id) || x).label || x.id).join(', ') || 'none') : ''));
       if (stems.status === 'done' && stems.info && stems.info.instruments && stems.info.instruments.length)
         lines.push('Instruments recognised in the song: ' + stems.info.instruments.map((f) => f.name + ' (' + Math.round(100 * f.confidence) + '% sure)').join(', '));
+      if (r.cloud && r.cloud.instruments.length) lines.push('Instruments OpenAI heard in the song (with the keyboard sound to use as inst=): ' + r.cloud.instruments.map((f) => f.name + (S.INSTRUMENT_PRESET[f.id] ? ' (inst=' + S.INSTRUMENT_PRESET[f.id] + ')' : '') + (f.id === r.cloud.lead ? ', plays the lead' : '')).join('; ')
+        + (r.cloud.genre ? '. Style: ' + r.cloud.genre : '') + (r.cloud.description ? '. ' + r.cloud.description : ''));
       if (r.riff && r.riff.source) lines.push('Riff Mode riff comes from the ' + r.riff.source + ' part');
     }
     if (state.free.seq.length) lines.push('Last notes the user played: ' + state.free.seq.slice(-12).map(T.midiName).join(' '));
@@ -1857,8 +1985,8 @@
         coachPlay.msg === m ? '■ Stop' : '▶ Play on the keyboard') : null;
       const playInfo = play ? el('span', { class: 'mono' }, play.events.filter((e) => e.midis.length).length + ' notes · ' + Math.round(play.bpm) + ' BPM') : null;
       const meta = m.kind === 'offline'
-        ? [playBtn, playInfo, el('span', {}, 'Offline helper (no AI)'), coach.api !== 'offline' ? el('button', { onclick: () => checkCoach(true) }, 'Reconnect to Qwen') : null]
-        : [playBtn, playInfo, el('span', {}, 'Qwen · ' + m.seconds.toFixed(1) + ' s'),
+        ? [playBtn, playInfo, el('span', {}, 'Offline helper (no AI)'), !coach.offline ? el('button', { onclick: () => checkCoach(true) }, coach.cloud ? 'Reconnect to OpenAI' : 'Reconnect to Qwen') : null]
+        : [playBtn, playInfo, el('span', {}, (m.by || 'Qwen') + ' · ' + m.seconds.toFixed(1) + ' s'),
           el('button', { onclick: () => { const q = m.question; chat.msgs.splice(i, 1); sendToCoach(q, { retry: true }); } }, 'Regenerate'),
           el('button', { onclick: () => copyText(pp.text) }, 'Copy'),
           el('button', { onclick: () => { chat.msgs.splice(i, 1); renderMsgs(); } }, 'Not helpful, remove')];
@@ -1927,8 +2055,8 @@
     let again = false;
     try {
       const text = await coach.ask(history, appContext(), (partial) => { msg.content = partial; }, ctl.signal);
-      Object.assign(msg, { kind: 'ai', content: text, seconds: (performance.now() - t0) / 1000 });
-      setCoachStatus('Qwen connected', 'ok');
+      Object.assign(msg, { kind: 'ai', content: text, seconds: (performance.now() - t0) / 1000, by: coach.name });
+      setCoachStatus(coach.cloud ? 'OpenAI connected' : 'Qwen connected', 'ok');
       setTimeout(() => autoPlay(msg), 0);
     } catch (e) {
       if (e.code === 'cancelled') { Object.assign(msg, { kind: 'error', content: 'You stopped this answer.' }); }
@@ -1937,7 +2065,8 @@
         chat.msgs.splice(chat.msgs.indexOf(msg), 1); resetCoachContext('auto', question); again = true;
       }
       else {
-        Object.assign(msg, { kind: 'error', content: e.message + ({ unreachable: ' Is Ollama running?', timeout: ' The model may still be loading.', rate_limit: ' Wait a moment and try again.', empty: ' Try rephrasing the question.', no_model: ' Check the model name in AI Setup.', too_long: ' Press New chat to start over.' }[e.code] || ''), code: e.code });
+        Object.assign(msg, { kind: 'error', content: e.message + (coach.cloud ? '' : { unreachable: ' Is Ollama running?', timeout: ' The model may still be loading.', rate_limit: ' Wait a moment and try again.', empty: ' Try rephrasing the question.', no_model: ' Check the model name in AI Setup.', too_long: ' Press New chat to start over.' }[e.code] || ''), code: e.code });
+        if (coach.cloud && e.code === 'too_long') msg.content += ' Press New chat to start over.';
         if (e.code === 'unreachable') { chat.offlineMode = true; setCoachStatus('Offline helper', 'warn'); }
       }
     } finally {

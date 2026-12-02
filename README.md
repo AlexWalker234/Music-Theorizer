@@ -61,6 +61,20 @@ For more accurate chords, beats and key on real recordings, the optional AI help
 
 **Separated instruments improve the analysis.** After Jam Mode › Instruments separates a song, the app analyses it again: chords, key, tuning and sections from the pitched instruments only (bass, guitar, piano & keys, other; no drums or vocals), the beat and bar starts from the drums and bass, and the riff from each pitched instrument on its own (and the bass) as well as the whole mix, keeping the clearest one. Riff Mode's "Riff from" menu switches between them. With the AI helper on, it is asked again with its own separation for chords and key. The Instruments tab lists what changed and has "Undo: use the first analysis". Riff Mode also uses a 16th-note grid when a line's notes fall between the 8ths. The coach is told which instruments the song has and which you muted.
 
+## Cloud AI for slower computers (Settings › Cloud AI)
+
+People whose computer can't run Qwen or the AI helper can paste their own OpenAI API key (platform.openai.com › API keys; billed to that account, separate from a ChatGPT subscription). It is visible at both detail levels.
+
+| Option | Model (default; dropdown to change) | What it does |
+|---|---|---|
+| Use OpenAI for AI Coach answers | `gpt-6-luna` (also GPT-5.6 Luna, GPT-6.1 Terra, GPT-6.2 Sol, and any other chat model "Test key" finds) | The coach streams answers from OpenAI instead of Ollama. Same system prompt, app context and play blocks. Sent with `reasoning_effort: "none"` so answers start at once; retried without it for older models. |
+| Use OpenAI in Jam Mode to recognise the instruments | `gpt-audio-1.5` (or `gpt-audio-mini`) | Up to 45 s of the song (three 15 s excerpts, 16 kHz mono WAV) goes to the audio model, which names the instruments from the app's own list, the lead instrument and the style. Shown as "Instruments (OpenAI)" in Jam Mode, as chips in the Instruments tab, given to the coach, and used by Riff Mode's "Match the sound" when the song wasn't separated. |
+| Quick analysis on this computer | – | While cloud listening is on, the built-in engine uses its fast signal-processing note finder instead of the Basic Pitch model, which is the slow part on weak machines. |
+
+What stays local, and why: no OpenAI model separates a song into instrument tracks or transcribes exact notes and chords, so the key, chords, beat, notes and riff still come from the built-in engine (or the AI helper), and the Instruments mixer still needs the AI helper. The settings panel says this under "What OpenAI does, and what stays on this computer".
+
+Privacy: the key is stored only in this browser (`localStorage` `mt.openaiKey`), apart from the other settings, and is sent only to api.openai.com. "Forget key" removes it. The panel tells people that coach questions with the app context, and up to 45 s of each analyzed song, go to OpenAI. At December 2026 prices that is roughly 1–2 cents per song and well under a cent per coach question.
+
 The AI Coach asks Ollama for an 8,192-token context window. When the chat since the last reset grows past about 2,000 tokens, or a server reports a context or token limit, the coach's context resets: a divider appears in the chat, the messages above it stay on screen, and the coach starts fresh from the current question. Settings › AI Coach › Reset coach context does the same by hand; "New chat" in the coach window clears the conversation.
 
 The three demo songs are synthesized in the browser, so Jam Mode works without any audio files. Each is a small stereo band with its own timbre, register and place in the stereo field for every instrument, so instrument separation can pull them apart: drums (kick, snare, hi-hats, crash, fills), a picked bass that walks to the next chord, electric-piano comping with 7ths, a plucked-string guitar picking pattern that changes bar to bar, strings, and a synth lead playing the riff (a softer melody elsewhere). The B sections get a bigger arrangement. You can also upload your own MP3, WAV, OGG or M4A.
@@ -93,8 +107,9 @@ js/audio.js         Web Audio synth presets, backing-track player (tempo, stems)
 js/guitar.js        guitar input, amp sims, tuner/pitch tracking, fretboard drawing
 js/library.js       saved songs (IndexedDB)
 js/exercises.js     the Exercises tab: the course, scale exercises and answer checking
-js/coach.js         Qwen client (Ollama / OpenAI-compatible, streaming) and offline helper
+js/coach.js         Qwen client (Ollama / OpenAI-compatible / OpenAI cloud, streaming) and offline helper
 js/aihelper.js      client for the optional AI helper: analysis merged into Jam Mode, instrument separation
+js/cloud.js         Settings › Cloud AI: OpenAI key, coach requests, instrument recognition from song excerpts
 js/vendor/          tfjs, the Basic Pitch model, SoundTouch time-stretch worklet (MPL-2.0, soundtouch-LICENSE.txt)
 ai-helper/          the AI helper (Python: BTC, madmom, Demucs) and its setup scripts
 js/app.js           UI and mode logic
